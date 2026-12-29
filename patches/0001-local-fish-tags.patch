@@ -1,0 +1,198 @@
+From f01989196e2460555b3cd1cd2bb4d6194925b391 Mon Sep 17 00:00:00 2001
+From: hark <h@x>
+Date: Fri, 25 Dec 2026 01:49:11 +0000
+Subject: [PATCH 1/4] =?UTF-8?q?local:=20Fish=20=E8=AF=AD=E6=B0=94=E6=A0=87?=
+ =?UTF-8?q?=E7=AD=BE=E8=A1=A5=E5=9B=9E=EF=BC=88v49=20=E8=87=AA=E6=9C=89?=
+ =?UTF-8?q?=E6=94=B9=E5=8A=A8=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../com/wangzan101/mika/calls/CallWorkRun.kt     |  3 ++-
+ .../wangzan101/mika/calls/persona/CallPersona.kt |  4 +++-
+ .../mika/calls/persona/PersonaPrompt.kt          | 16 +++++++++++++++-
+ .../mika/calls/ui/CallPersonaScreen.kt           |  6 ++++++
+ .../mika/voice/cascade/CascadeCallProvider.kt    |  3 ++-
+ .../mika/voice/cascade/CascadeEngine.kt          |  3 +++
+ .../mika/voice/cascade/CascadeVoiceSession.kt    |  4 +++-
+ .../main/res/values-zh/strings_call_persona.xml  |  2 ++
+ app/src/main/res/values/strings_call_persona.xml |  2 ++
+ 9 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/main/java/com/wangzan101/mika/calls/CallWorkRun.kt b/app/src/main/java/com/wangzan101/mika/calls/CallWorkRun.kt
+index c0a820c..37a24c6 100644
+--- a/app/src/main/java/com/wangzan101/mika/calls/CallWorkRun.kt
++++ b/app/src/main/java/com/wangzan101/mika/calls/CallWorkRun.kt
+@@ -105,7 +105,8 @@ internal suspend fun CallRuntime.runWork(w: Work) {
+         planner?.start()
+         val provider = if (standard) CascadeCallProvider(cascade, CallUse.Phone, background = ownerBackground,
+             meter = w.ownerConversationId?.let(app.conversations::meter), planner = planner,
+-            ignoreMarks = if (persona != null) PersonaPrompt.IGNORE_MARKS else emptyList()) else {
++            ignoreMarks = if (persona != null) PersonaPrompt.IGNORE_MARKS else emptyList(),
++            shown = if (persona?.fishTags == true) PersonaPrompt::untag else null) else {
+             try {
+                 realtimeController.callProvider()
+             } catch (e: VoiceModelError) {
+diff --git a/app/src/main/java/com/wangzan101/mika/calls/persona/CallPersona.kt b/app/src/main/java/com/wangzan101/mika/calls/persona/CallPersona.kt
+index 05016cc..7c8d72a 100644
+--- a/app/src/main/java/com/wangzan101/mika/calls/persona/CallPersona.kt
++++ b/app/src/main/java/com/wangzan101/mika/calls/persona/CallPersona.kt
+@@ -44,13 +44,15 @@ data class CallPersonaConfig(
+     val personas: List<PersonaCard> = PersonaDefaults.cards,
+     val activeId: String = PersonaDefaults.cards.first().id,
+     val owner: List<OwnerItem> = PersonaDefaults.owner,
++    /** 主人自用(Fish Audio 朗读):回复里可带方括号语气标签,朗读照念标签做语气,通话记录里去掉。默认关。 */
++    val fishTags: Boolean = false,
+ ) {
+     val card: PersonaCard get() = personas.firstOrNull { it.id == activeId } ?: personas.firstOrNull() ?: PersonaDefaults.cards.first()
+ 
+     /** 打开且填了的资料。 */
+     val profile: List<OwnerItem> get() = owner.filter { it.effective }
+ 
+-    override fun toString() = "CallPersonaConfig(enabled=$enabled, cards=${personas.size})"
++    override fun toString() = "CallPersonaConfig(enabled=$enabled, fishTags=$fishTags, cards=${personas.size})"
+ }
+ 
+ /** 默认的三张人设卡和机主资料项。卡和资料项名都是中文:人设只用于中文电话。 */
+diff --git a/app/src/main/java/com/wangzan101/mika/calls/persona/PersonaPrompt.kt b/app/src/main/java/com/wangzan101/mika/calls/persona/PersonaPrompt.kt
+index dc44ad4..f613393 100644
+--- a/app/src/main/java/com/wangzan101/mika/calls/persona/PersonaPrompt.kt
++++ b/app/src/main/java/com/wangzan101/mika/calls/persona/PersonaPrompt.kt
+@@ -53,8 +53,22 @@ object PersonaPrompt {
+         append("\n\n").append(voice(cfg))
+         if (outgoing) append("\n\n【机主资料（机主允许在自己发起的这通电话里用的资料；只用这些，没有的不编）】\n").append(profile(cfg))
+         if (standard) append("\n\n").append(FOCUS_RULE)
++        if (standard && cfg.fishTags) append("\n\n").append(FISH_TAGS)
+     }
+ 
++    /** Fish 语气标签说明(主人自用,见 [CallPersonaConfig.fishTags])。 */
++    val FISH_TAGS = """
++【语气标签（给 Fish 朗读用，像给配音演员写的提示）】
++- 可在句首或某个词前加方括号语气提示，用中文自由描述：[轻快地] [笑着说] [轻笑] [停顿一下] [有点意外] [松了口气] [语气诚恳] [小声确认]。
++- 大多数句子不加；情绪有变化时才加，每句最多一个（对方说有位→[开心地]，没位→[有点遗憾]）。
++- 方括号里只写语气，不写台词，不用圆括号。
++""".trim()
++
++    private val TAG = Regex("\\[[^\\]\\[]{1,20}\\]\\s*")
++
++    /** 去掉语气标签:通话记录、字幕里显示的文字。 */
++    fun untag(text: String): String = if ('[' in text) TAG.replace(text, "") else text
++
+     private val RULES = """
+ 【怎么说话】
+ - 每句十几个字以内，一次只说一件事；长信息拆成几句短句。
+@@ -113,7 +127,7 @@ object PersonaPrompt {
+ 
+     /** 给预备台词的模型的系统提示:要它写什么 + 人设和说话规则。 */
+     fun planSystem(head: String, cfg: CallPersonaConfig): String =
+-        head.replace(PersonaDefaults.OWNER, owner(cfg)) + "\n\n" + voice(cfg)
++        head.replace(PersonaDefaults.OWNER, owner(cfg)) + "\n\n" + voice(cfg) + (if (cfg.fishTags) "\n\n" + FISH_TAGS else "")
+ 
+     // ---- 选句(决策服务) ----
+ 
+diff --git a/app/src/main/java/com/wangzan101/mika/calls/ui/CallPersonaScreen.kt b/app/src/main/java/com/wangzan101/mika/calls/ui/CallPersonaScreen.kt
+index 308ae33..b2646b4 100644
+--- a/app/src/main/java/com/wangzan101/mika/calls/ui/CallPersonaScreen.kt
++++ b/app/src/main/java/com/wangzan101/mika/calls/ui/CallPersonaScreen.kt
+@@ -138,6 +138,12 @@ internal fun CallPersonaScreen(store: CallPersonaStore, onBack: () -> Unit) {
+             Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("call-persona-card-add"),
+             enabled = editable && cfg.personas.size < CallPersonaStore.MAX_CARDS)
+ 
++        GroupCard(Modifier.padding(bottom = 12.dp).testTag("call-persona-fish-tags")) {
++            ListRow(null, stringResource(R.string.call_persona_fish_tags), stringResource(R.string.call_persona_fish_tags_sub), first = true) {
++                MikaSwitch(cfg.fishTags, { on -> run { store.update { it.copy(fishTags = on) } } }, enabled = editable)
++            }
++        }
++
+         GroupLabel(stringResource(R.string.call_persona_profile))
+         GroupCard(Modifier.testTag("call-persona-profile"), note = stringResource(R.string.call_persona_profile_note)) {
+             cfg.owner.forEachIndexed { i, item ->
+diff --git a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeCallProvider.kt b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeCallProvider.kt
+index ed17e08..c6adf56 100644
+--- a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeCallProvider.kt
++++ b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeCallProvider.kt
+@@ -26,6 +26,7 @@ class CascadeCallProvider(
+     private val meter: ConversationMeter? = null,
+     private val planner: TurnPlanner? = null,
+     private val ignoreMarks: List<String> = emptyList(),
++    private val shown: ((String) -> String)? = null,
+ ) : CallRealtimeProvider {
+     override fun capabilities(profile: CallVoiceProfile): RealtimeCapabilities = CascadeVoiceSession.CAPABILITIES
+ 
+@@ -44,6 +45,6 @@ class CascadeCallProvider(
+         // 运营商电话:拨号键 + 电话前台(只有请示主人)
+         val tools = if (enablePhoneDtmf) VolcRealtimeProtocol.phoneCallTools(languageTag).map { LlmBrain.toolSpec(it as JsonObject) } else emptyList()
+         return engine.open(use, systemPrompt, tools, language, background = background, meter = meter,
+-            planner = planner, ignoreMarks = ignoreMarks)
++            planner = planner, ignoreMarks = ignoreMarks, shown = shown)
+     }
+ }
+diff --git a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeEngine.kt b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeEngine.kt
+index 24e61b8..0253d96 100644
+--- a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeEngine.kt
++++ b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeEngine.kt
+@@ -149,6 +149,8 @@ class CascadeEngine(private val context: Context, private val environment: Voice
+         planner: TurnPlanner? = null,
+         /** 模型回复以这些记号开头时整句不说(人设的专注规则)。 */
+         ignoreMarks: List<String> = emptyList(),
++        /** 字幕和通话记录里显示的句子(去掉 Fish 语气标签);null 照原句。 */
++        shown: ((String) -> String)? = null,
+     ): CascadeVoiceSession {
+         blocker(use)?.let { throw VoiceModelError.IncompleteConfig("Standard call is not ready: $it") }
+         val listen = listenRef(use)!!
+@@ -191,6 +193,7 @@ class CascadeEngine(private val context: Context, private val environment: Voice
+             meter = meter,
+             planner = planner,
+             ignoreMarks = ignoreMarks,
++            shown = shown ?: { it },
+         )
+     }
+ 
+diff --git a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeVoiceSession.kt b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeVoiceSession.kt
+index 0b1eb53..02fa75d 100644
+--- a/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeVoiceSession.kt
++++ b/app/src/main/java/com/wangzan101/mika/voice/cascade/CascadeVoiceSession.kt
+@@ -89,6 +89,8 @@ class CascadeVoiceSession internal constructor(
+     private val planner: TurnPlanner? = null,
+     /** 模型的回复以其中一个开头时整句不说(专注规则:这句不接)。 */
+     private val ignoreMarks: List<String> = emptyList(),
++    /** 说出口的句子在字幕和通话记录里显示成什么(去掉 Fish 语气标签);朗读仍用原句。 */
++    private val shown: (String) -> String = { it },
+ ) : CallRealtimeSession {
+     /** Synthesized speech: 16-bit mono PCM at [sampleRate]. */
+     class PcmAudioOut(val pcm: ByteArray, val sampleRate: Int)
+@@ -583,7 +585,7 @@ class CascadeVoiceSession internal constructor(
+                 started = true
+                 emit(RealtimeEvent.AssistantAudioStarted)
+             }
+-            if (first) emit(RealtimeEvent.AssistantTranscript(piece))
++            if (first) shown(piece).takeIf { it.isNotBlank() }?.let { emit(RealtimeEvent.AssistantTranscript(it)) }
+             val chunk = OUTPUT_RATE * 2 * chunkMs / 1000
+             var at = 0
+             while (at < pcm.size) {
+diff --git a/app/src/main/res/values-zh/strings_call_persona.xml b/app/src/main/res/values-zh/strings_call_persona.xml
+index 5c65039..587a4a7 100644
+--- a/app/src/main/res/values-zh/strings_call_persona.xml
++++ b/app/src/main/res/values-zh/strings_call_persona.xml
+@@ -32,4 +32,6 @@
+     <string name="call_persona_profile_delete">删除这项</string>
+     <string name="call_persona_save_failed">没能保存，请再试一次。</string>
+     <string name="call_persona_load_failed">已存的人设设置读不出来，暂时不能修改。</string>
++    <string name="call_persona_fish_tags">Fish 语气标签</string>
++    <string name="call_persona_fish_tags_sub">用 Fish Audio 朗读时打开：回复里可带方括号语气提示，朗读照着做语气，通话记录里不显示。别的朗读会把方括号念出来。</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings_call_persona.xml b/app/src/main/res/values/strings_call_persona.xml
+index 1e03bb8..88b0d54 100644
+--- a/app/src/main/res/values/strings_call_persona.xml
++++ b/app/src/main/res/values/strings_call_persona.xml
+@@ -32,4 +32,6 @@
+     <string name="call_persona_profile_delete">Delete this detail</string>
+     <string name="call_persona_save_failed">Couldn\'t save. Try again.</string>
+     <string name="call_persona_load_failed">Saved persona settings couldn\'t be read, so they can\'t be changed right now.</string>
++    <string name="call_persona_fish_tags">Fish tone tags</string>
++    <string name="call_persona_fish_tags_sub">For Fish Audio voices: replies may carry bracketed tone hints that the voice acts out; they are hidden from the call record.</string>
+ </resources>
+-- 
+2.47.3
+
