@@ -1,0 +1,143 @@
+From d285a9269cd06949d664ba2c5e80ad5adcfe3e6a Mon Sep 17 00:00:00 2001
+From: hark <h@x>
+Date: Fri, 25 Dec 2026 01:49:51 +0000
+Subject: [PATCH 2/4] =?UTF-8?q?local:=20=E5=85=8D=E8=B4=B9=E6=8A=A5?=
+ =?UTF-8?q?=E5=90=8D=E4=B8=8D=E7=AE=97=E4=B8=8B=E5=8D=95=E3=80=81=E6=9C=AA?=
+ =?UTF-8?q?=E7=9C=8B=E5=91=BD=E4=BB=A4=E8=BE=93=E5=87=BA=E4=B8=8D=E5=8E=8B?=
+ =?UTF-8?q?=E7=BC=A9=EF=BC=88v49=20=E8=87=AA=E6=9C=89=E6=94=B9=E5=8A=A8?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../wangzan101/mika/core/action/RiskJudge.kt  |  5 +++
+ .../mika/core/agent/ContextCompressor.kt      |  2 +-
+ .../mika/core/agent/HistoryPruner.kt          | 21 +++++++++-
+ .../core/safety/gate/IrreversibleDetector.kt  | 38 +++++++++++++++++++
+ 4 files changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/core/src/main/kotlin/com/wangzan101/mika/core/action/RiskJudge.kt b/core/src/main/kotlin/com/wangzan101/mika/core/action/RiskJudge.kt
+index 81c0f75..7338014 100644
+--- a/core/src/main/kotlin/com/wangzan101/mika/core/action/RiskJudge.kt
++++ b/core/src/main/kotlin/com/wangzan101/mika/core/action/RiskJudge.kt
+@@ -34,6 +34,11 @@ object ClassifiedRisk : RiskJudge {
+             IrrevAction.other -> ActionRisk.Unknown
+         }
+         if (hit == null) return Risk(level)
++        // 主人自用补丁(v49 起):「报名」「预约」被判成下单,但这一屏没有非 0 应付(免费试的「确认报名」)时按提交算,定时任务里也能点
++        if (hit.action == IrrevAction.order && IrreversibleDetector.isBookingName(hit.matched)) {
++            val s = screen()
++            if (s != null && !IrreversibleDetector.bookingNeedsPayment(s)) return Risk(ActionRisk.External)
++        }
+         // 只有真把钱付出去的才算付款:付款类(支付、转账、充值、红包)和下单类(下单、提交订单、结账)始终算;
+         // 看不清的确认要这一屏上有应付金额(合计、付款面板)才算;发送、提交(含免费的预约报名、取消订单、退款)、
+         // 删除(含从购物车删一件)从不花钱,不算。
+diff --git a/core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextCompressor.kt b/core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextCompressor.kt
+index 4e1676f..70fd98b 100644
+--- a/core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextCompressor.kt
++++ b/core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextCompressor.kt
+@@ -159,7 +159,7 @@ class ContextCompressor(
+             chosen = c
+             if (tokens(c.messages) <= target) break
+         }
+-        if (tokens(chosen.messages) > window) chosen = chosen.copy(messages = HistoryPruner.shrinkOversized(chosen.messages) { tokens(it) <= window })
++        if (tokens(chosen.messages) > window) chosen = chosen.copy(messages = HistoryPruner.shrinkOversized(chosen.messages, protect = (window / scale / 2).toInt()) { tokens(it) <= window })
+         // 副本:什么都没裁时 chosen 可能就是调用方那份还会追加的历史
+         return View(history.toList(), chosen.messages.toList(), chosen.foldedSteps, aggressive)
+     }
+diff --git a/core/src/main/kotlin/com/wangzan101/mika/core/agent/HistoryPruner.kt b/core/src/main/kotlin/com/wangzan101/mika/core/agent/HistoryPruner.kt
+index 811ef2f..491d0ad 100644
+--- a/core/src/main/kotlin/com/wangzan101/mika/core/agent/HistoryPruner.kt
++++ b/core/src/main/kotlin/com/wangzan101/mika/core/agent/HistoryPruner.kt
+@@ -93,19 +93,36 @@ object HistoryPruner {
+      * 压到最重仍放不下时的兜底:从最新的开始,把超过 [BIG_RESULT_TOKENS] 个 token 的工具结果(不论哪种)的长字段换成 [OMITTED_READ],
+      * 结局字段留着,直到 [fits]。用户的话不动。
+      */
+-    fun shrinkOversized(messages: List<Message>, fits: (List<Message>) -> Boolean): List<Message> {
++    fun shrinkOversized(messages: List<Message>, protect: Int = 0, fits: (List<Message>) -> Boolean): List<Message> {
+         val out = messages.toMutableList()
++        // 主人自用补丁(v49 起):最后一条助手回复之后、模型还没看过的命令输出(run_command 等)在 [protect] 个 token 内不裁,
++        // 否则脚本跑完的输出(STATUS 行)被压掉,模型看不到结果就停下问人
++        val lastAssistant = out.indexOfLast { it.role == Role.Assistant }
++        var budget = protect
+         for (i in out.indices.reversed()) {
+             if (fits(out)) break
+             val m = out[i]
+             if (m.author == Author.User || m.parts.none { it is Part.ToolResult && TokenEstimate.of(it.content) > BIG_RESULT_TOKENS }) continue
+             out[i] = m.copy(parts = m.parts.map { p ->
+-                if (p is Part.ToolResult && TokenEstimate.of(p.content) > BIG_RESULT_TOKENS) p.copy(content = shrinkRead(p.content)) else p
++                if (p is Part.ToolResult && TokenEstimate.of(p.content) > BIG_RESULT_TOKENS) {
++                    if (i > lastAssistant && unseenOutputKept(p, budget)) {
++                        budget -= TokenEstimate.of(p.content); p
++                    } else p.copy(content = shrinkRead(p.content))
++                } else p
+             })
+         }
+         return out
+     }
+ 
++    /** 命令输出(读到的是命令、或带 exitCode)且整段在 [budget] 内。 */
++    private fun unseenOutputKept(p: Part.ToolResult, budget: Int): Boolean {
++        if (budget <= 0) return false
++        val obj = parse(p.content) ?: return false
++        if ((obj["output"] as? JsonPrimitive)?.isString != true) return false
++        val command = p.reads.any { it.form == ObsForm.Command } || obj.containsKey("exitCode")
++        return command && TokenEstimate.of(p.content) <= budget
++    }
++
+     /** [maxImages]:服务商确知的一次请求图片上限;超出时从最早的助手画面开始换占位,用户原话与附件保持原样。 */
+     fun limitImages(messages: List<Message>, maxImages: Int): List<Message> {
+         require(maxImages >= 0)
+diff --git a/core/src/main/kotlin/com/wangzan101/mika/core/safety/gate/IrreversibleDetector.kt b/core/src/main/kotlin/com/wangzan101/mika/core/safety/gate/IrreversibleDetector.kt
+index bc0610e..0db1f3b 100644
+--- a/core/src/main/kotlin/com/wangzan101/mika/core/safety/gate/IrreversibleDetector.kt
++++ b/core/src/main/kotlin/com/wangzan101/mika/core/safety/gate/IrreversibleDetector.kt
+@@ -337,6 +337,44 @@ object IrreversibleDetector {
+             ScreenDiagnosis.paymentText(shown.map { it.name }) != null || paySheet(shown)
+     }
+ 
++    // ---- 主人自用补丁(v49 起):免费报名不算下单 ----
++    /** 报名、预约面板上表示要交钱的字样(合计/实付等另算)。 */
++    val BOOKING_FEE_LABELS = listOf("需支付", "待支付", "支付金额", "需付", "报名费", "费用", "押金", "保证金", "订金", "定金")
++    private val AMOUNT_VALUE = Regex("[¥￥$＄]\\s*(\\d+(?:\\.\\d+)?)|(\\d+(?:\\.\\d+)?)\\s*元")
++
++    /** 按钮名是「报名」「预约」(可带「立即」「确认」)。 */
++    fun isBookingName(name: String): Boolean {
++        val n = Hant.fold(name.removePrefix("option:")).filterNot(Char::isWhitespace).lowercase()
++        return BOOKING_WORDS.any { w -> BOOKING_PREFIXES.any { n == it + w } }
++    }
++
++    /** 这段文字里的金额是不是全是 0;一个金额都没有为 null。 */
++    private fun amountsZero(text: String): Boolean? {
++        val values = AMOUNT_VALUE.findAll(text).mapNotNull { m -> m.groupValues[1].ifEmpty { m.groupValues[2] }.toDoubleOrNull() }.toList()
++        if (values.isEmpty()) return null
++        return values.all { it == 0.0 }
++    }
++
++    /**
++     * 报名、预约要不要真交钱:有付款面板/付款页字样,或合计、实付、报名费、押金这类字样后面跟着非 0 金额时才算;
++     * 合计字样在而金额读不出时也算(宁可拦)。大众点评「免费试」确认报名面板上「合计 ¥0」、划线原价都不算。
++     */
++    fun bookingNeedsPayment(s: ScreenSnapshot): Boolean {
++        val shown = s.elements.filter { !it.editable && !it.hint }
++        if (ScreenDiagnosis.paymentText(shown.map { it.name }) != null || paySheet(shown)) return true
++        for (e in shown) {
++            val n = Hant.fold(e.name).filterNot(Char::isWhitespace)
++            val total = TOTAL_LABELS.any { it in n }
++            if (!total && BOOKING_FEE_LABELS.none { it in n }) continue
++            when (amountsZero(rowText(e, shown))) {
++                false -> return true
++                null -> if (total) return true
++                true -> {}
++            }
++        }
++        return false
++    }
++
+     /** 点击找不到作用在哪个元素上(读屏缺失、编号不属于这次读屏、坐标处没有元素);供运行记录留痕。 */
+     fun unresolved(target: GateTarget?, args: JsonObject, snapshot: ScreenSnapshot?, fresh: ScreenSnapshot? = null): Boolean =
+         target == GateTarget.Tap && tapTargets(args, snapshot, fresh).isEmpty()
+-- 
+2.47.3
+
