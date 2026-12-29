@@ -1,0 +1,140 @@
+From 7c5ab477f49483285b48b866d035570ee898c1bc Mon Sep 17 00:00:00 2001
+From: hark <h@x>
+Date: Fri, 25 Dec 2026 01:58:32 +0000
+Subject: [PATCH 4/4] =?UTF-8?q?local:=20Jev=20=E9=80=89=E5=8F=A5=E5=BF=AB?=
+ =?UTF-8?q?=E5=88=A4=E8=A1=A5=E5=9B=9E=EF=BC=88=E5=BC=80=E5=9C=BA=E6=B2=A1?=
+ =?UTF-8?q?=E7=AD=94=E4=B8=8A=E7=85=A7=E8=AF=B4=E6=9D=A5=E6=84=8F=E3=80=81?=
+ =?UTF-8?q?=E5=8F=A5=E5=B0=BE=E9=97=AE=E5=8F=A5=E5=8D=95=E7=8B=AC=E5=86=8D?=
+ =?UTF-8?q?=E9=80=89=EF=BC=8Cv49=20=E8=87=AA=E6=9C=89=E6=94=B9=E5=8A=A8?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../mika/calls/persona/CallPlanner.kt         | 44 +++++++++++++++++--
+ .../mika/calls/persona/CallPlannerTest.kt     | 32 ++++++++++++++
+ 2 files changed, 73 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/com/wangzan101/mika/calls/persona/CallPlanner.kt b/app/src/main/java/com/wangzan101/mika/calls/persona/CallPlanner.kt
+index eb01d0c..7e5ee9c 100644
+--- a/app/src/main/java/com/wangzan101/mika/calls/persona/CallPlanner.kt
++++ b/app/src/main/java/com/wangzan101/mika/calls/persona/CallPlanner.kt
+@@ -130,7 +130,9 @@ class CallPlanner(
+             val p = purpose ?: return PlannedTurn.Live(okay)
+             val r = timed { decide(mapOf("最近对话" to recent, "对方刚说" to heard), PersonaPrompt.OPENING_INTRO, PersonaPrompt.OPENING_OPTIONS) }
+             log("opening choice=${r?.first} p=${r?.second}")
+-            return if (r != null && r.first == "go" && r.second >= threshold) PlannedTurn.Say(p) else PlannedTurn.Live(okay)
++            // 主人自用(v49 起,快判):决策服务没答上(超时、出错)时照说来意,除非对方明说打错了、不方便
++            if (r == null) return if (WRONG_PARTY.containsMatchIn(heard)) PlannedTurn.Live(okay) else PlannedTurn.Say(p)
++            return if (r.first == "go" && r.second >= threshold) PlannedTurn.Say(p) else PlannedTurn.Live(okay)
+         }
+         val lines = LinkedHashMap<String, PlanLine>()
+         (replies + faq + kit.values).forEach { if (it.whenText.isNotBlank() && it.say.isNotBlank()) lines.putIfAbsent(it.id, it) }
+@@ -141,8 +143,30 @@ class CallPlanner(
+         if (lastLine() != null) options[REPEAT] = PersonaPrompt.REPEAT
+         options[ASK] = PersonaPrompt.ASK
+         options[OTHER] = PersonaPrompt.OTHER
+-        val r = timed { decide(mapOf("任务" to task, "最近对话" to recent, "对方刚说" to heard), PersonaPrompt.TURN_INTRO, options) }
+-        log("turn choice=${r?.first} p=${r?.second}")
++        val state = mapOf("任务" to task, "最近对话" to recent, "对方刚说" to heard)
++        // 主人自用(v49 起,选句快判):对方一句话说了几段、最后才问(「周五晚上是吧，那你们几点到？」),整句容易被选成「只是应一声」;
++        // 最后那个问句单独再选一次,和整句并行,不多等
++        val tail = questionTail(heard)
++        val tailJob = tail?.let { t -> scope.async { timed { decide(state + ("对方刚说" to t), PersonaPrompt.TURN_INTRO, options) } } }
++        val whole = timed { decide(state, PersonaPrompt.TURN_INTRO, options) }
++        val byTail = try {
++            tailJob?.await()
++        } catch (e: CancellationException) {
++            if (!currentCoroutineContext().isActive) throw e
++            null
++        }
++        log("turn choice=${whole?.first} p=${whole?.second}" + (if (tail != null) " tail=${byTail?.first} p=${byTail?.second}" else ""))
++        var r = whole
++        val wholeScripted = whole != null && whole.second >= threshold && (whole.first in lines || whole.first == REPEAT)
++        if (byTail != null && byTail.second >= threshold && !wholeScripted) {
++            if (byTail.first in lines || byTail.first == REPEAT) {
++                // 问句选中了准备好的那句:直接说
++                r = byTail
++            } else if (whole != null && whole.second >= threshold && (whole.first == NOISE || whole.first == BACKCHANNEL)) {
++                // 整句像是应一声,可最后在问:不能不出声,垫「想一下」交给模型现想
++                r = ASK to byTail.second
++            }
++        }
+         if (r == null || r.second < threshold) return PlannedTurn.Live(okay)
+         return when (val id = r.first) {
+             NOISE, BACKCHANNEL -> PlannedTurn.Quiet
+@@ -166,6 +190,14 @@ class CallPlanner(
+         offer(got.map { it.say })
+     }
+ 
++    /** 对方这句话里最后一段是问句、前面还有别的话(去掉只是「嗯」「好的」的段)时,返回那个问句;否则 null。 */
++    private fun questionTail(heard: String): String? {
++        val parts = SEGMENT.split(heard.trim()).filter { it.isNotEmpty() && !ACK_ONLY.matches(it) }
++        if (parts.size < 2) return null
++        val last = parts.last()
++        return if (QUESTION.containsMatchIn(last)) last else null
++    }
++
+     /** 我们最近说过的一句实在话(不算垫话)。 */
+     private fun lastLine(): String? = synchronized(transcript) {
+         transcript.lastOrNull { (us, text) -> us && text != thinking && text != okay }?.second
+@@ -221,6 +253,12 @@ class CallPlanner(
+         private const val ASK = "ask"
+         private const val OTHER = "other"
+ 
++        // 选句快判(主人自用,v49 起)
++        private val WRONG_PARTY = Regex("打错|不是|没有这|哪位找|你找谁|不方便|wrong number", RegexOption.IGNORE_CASE)
++        private val SEGMENT = Regex("[\\s，。,.！!；;]+")
++        private val ACK_ONLY = Regex("[嗯哦噢喔啊呃唉诶欸好对行是的了吧呀]+")
++        private val QUESTION = Regex("[？?吗么嘛呢]$|几|什么|哪|多少|怎么|要不要|有没有")
++
+         internal fun parseJson(text: String?): JsonObject? {
+             if (text.isNullOrBlank()) return null
+             val m = Regex("\\{.*\\}", RegexOption.DOT_MATCHES_ALL).find(text) ?: return null
+diff --git a/app/src/test/java/com/wangzan101/mika/calls/persona/CallPlannerTest.kt b/app/src/test/java/com/wangzan101/mika/calls/persona/CallPlannerTest.kt
+index 1e7d016..467c16e 100644
+--- a/app/src/test/java/com/wangzan101/mika/calls/persona/CallPlannerTest.kt
++++ b/app/src/test/java/com/wangzan101/mika/calls/persona/CallPlannerTest.kt
+@@ -117,6 +117,38 @@ class CallPlannerTest {
+         p.close()
+     }
+ 
++    // 选句快判(主人自用):开场决策没答上时照说来意,对方说打错了就现想
++    @Test
++    fun openingWithoutADecisionSaysThePurposeUnlessWrongParty() = runTest {
++        val p = planner(decide = { _, _, _ -> null }, dispatcher = StandardTestDispatcher(testScheduler))
++        p.prep()
++        assertEquals(PlannedTurn.Say("嗯，是这样，想订周五晚上的位子。"), p.turn("喂，你好"))
++        val wrong = planner(decide = { _, _, _ -> null }, dispatcher = StandardTestDispatcher(testScheduler))
++        wrong.prep()
++        assertTrue(wrong.turn("你打错了吧") is PlannedTurn.Live)
++        p.close(); wrong.close()
++    }
++
++    // 选句快判(主人自用):先应几声最后才问,问句单独再选一次
++    @Test
++    fun trailingQuestionIsJudgedOnItsOwn() = runTest {
++        val p = planner(decide = { state, _, _ ->
++            when (state["对方刚说"]) {
++                "你说" -> "go" to 0.95
++                "有忌口吗" -> "f_diet" to 0.95
++                "那你们几点到" -> "other" to 0.9
++                else -> "ack" to 0.9
++            }
++        }, dispatcher = StandardTestDispatcher(testScheduler))
++        p.prep()
++        p.turn("你说")
++        p.said("嗯，是这样，想订周五晚上的位子。")
++        assertEquals(PlannedTurn.Say("没有忌口的。"), p.turn("我们周五人挺多的，有忌口吗"))
++        assertEquals(PlannedTurn.Live("嗯，我想一下哈。"), p.turn("周五晚上是吧，那你们几点到"))
++        assertEquals(PlannedTurn.Quiet, p.turn("嗯嗯，好的"))
++        p.close()
++    }
++
+     @Test
+     fun lineIdsAreSanitizedAndUnique() {
+         val json = CallPlanner.parseJson("""{"replies":[{"id":"a b","when":"x","say":"1"},{"id":"a b","when":"y","say":"2"},{"id":"c","when":"","say":"3"}]}""")
+-- 
+2.47.3
+
