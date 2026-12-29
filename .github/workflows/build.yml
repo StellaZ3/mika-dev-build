@@ -1,0 +1,100 @@
+name: 跟上游自动编 Mika Dev
+
+# 每天查一次 wangzan101/Mika 的最新 release；有新版本就套 patches/ 里的补丁、用主人自己的签名编 .dev 包并发布。
+# 手机上 Mika → 关于 → 检查更新 → 下载安装（华为会弹「继续安装」）。补丁套不上时这次运行失败，GitHub 发邮件提醒。
+on:
+  schedule:
+    - cron: "30 1 * * *"   # 每天 09:30 北京时间
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "指定上游 tag（留空 = 最新 release）"
+        required: false
+      force:
+        description: "已发布过也重编（会覆盖同名 release）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 查上游版本
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ]; then tag=$(gh api repos/wangzan101/Mika/releases/latest --jq .tag_name); fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "${{ inputs.force }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "$tag 已经发布过，跳过"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.v.outputs.skip == 'false'
+        with:
+          path: own
+      - uses: actions/checkout@v4
+        if: steps.v.outputs.skip == 'false'
+        with:
+          repository: wangzan101/Mika
+          ref: ${{ steps.v.outputs.tag }}
+          path: src
+          persist-credentials: false
+      - name: 套补丁
+        if: steps.v.outputs.skip == 'false'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          for p in ../own/patches/*.patch; do echo "== $p"; git apply --whitespace=nowarn "$p"; done
+      - uses: actions/setup-java@v4
+        if: steps.v.outputs.skip == 'false'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        if: steps.v.outputs.skip == 'false'
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.v.outputs.skip == 'false'
+      - name: 放签名钥匙
+        if: steps.v.outputs.skip == 'false'
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KS" | base64 -d > "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+      - name: 编 .dev 包
+        if: steps.v.outputs.skip == 'false'
+        working-directory: src
+        run: ./gradlew :app:assembleDebug -PdevInstall -x lint --stacktrace
+      - name: 校验签名并发布
+        if: steps.v.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          apk="Mika-$TAG.apk"
+          cp src/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -qi "a92b9e815d5ab6b7f7ef122dee801bd92ba42f93fdc969feb38223915843f2fe" certs.txt
+          "$bt/aapt" dump badging "$apk" | head -1
+          notes="上游 $TAG + 本地补丁：$(ls own/patches | sed 's/\.patch$//' | paste -sd '、')"
+          gh release delete "$TAG" -R "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" "$apk" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes "$notes"
