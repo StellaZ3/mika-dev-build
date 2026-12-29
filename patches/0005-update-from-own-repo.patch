@@ -1,0 +1,21 @@
+diff --git a/app/src/main/java/com/wangzan101/mika/about/MikaLinks.kt b/app/src/main/java/com/wangzan101/mika/about/MikaLinks.kt
+index 3c413ae26..99f09469a 100644
+--- a/app/src/main/java/com/wangzan101/mika/about/MikaLinks.kt
++++ b/app/src/main/java/com/wangzan101/mika/about/MikaLinks.kt
+@@ -6,12 +6,14 @@ import java.net.URLEncoder
+ object MikaLinks {
+     const val REPO = "https://github.com/wangzan101/Mika"
+     const val README = "$REPO#readme"
+-    const val RELEASES = "$REPO/releases"
++    /** 本机自编 .dev 版:检查更新和下载走主人自己的发布仓库(上游 + 本地补丁,同一把签名)。 */
++    const val UPDATE_REPO = "https://github.com/StellaZ3/mika-dev-build"
++    const val RELEASES = "$UPDATE_REPO/releases"
+     const val NEW_ISSUE = "$REPO/issues/new"
+     const val X = "https://x.com/wangzan101"
+     const val X_HANDLE = "@wangzan101"
+     /** 检查更新只问 GitHub 发布页(不登录,每小时有次数限制)。 */
+-    const val LATEST_RELEASE_API = "https://api.github.com/repos/wangzan101/Mika/releases/latest"
++    const val LATEST_RELEASE_API = "https://api.github.com/repos/StellaZ3/mika-dev-build/releases/latest"
+ 
+     /** 反馈时预先填进问题模板的设备与版本信息。 */
+     data class Device(
