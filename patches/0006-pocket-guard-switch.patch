@@ -1,0 +1,83 @@
+diff --git a/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt b/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
+index 6d9abcb..293e603 100644
+--- a/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
++++ b/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
+@@ -120,6 +120,7 @@ class PocketGuardManager(private val context: Context) : SensorEventListener, Gu
+ 
+     private fun evaluate() {
+         if (!monitoring) return
++        if (!isEnabled(context)) { if (guard != null) removeGuard(); completionGate?.cancel(); return }
+         val service = ScreenAccessibility.instance.value
+         if (guard != null && owner !== service) { removeGuard(); detector.failed() }
+         val ready = !distance.isNaN() && !lux.isNaN() && proximity != null
+@@ -131,7 +132,7 @@ class PocketGuardManager(private val context: Context) : SensorEventListener, Gu
+         }
+     }
+ 
+-    private fun isCovered(): Boolean = monitoring && !distance.isNaN() && !lux.isNaN() &&
++    private fun isCovered(): Boolean = monitoring && isEnabled(context) && !distance.isNaN() && !lux.isNaN() &&
+         proximity != null && distance < proximity.maximumRange && lux < 5f
+     private fun needsLock(): Boolean = MainScreen(context).on &&
+         context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+@@ -218,6 +219,16 @@ class PocketGuardManager(private val context: Context) : SensorEventListener, Gu
+ 
+     companion object {
+         private const val TAG = "MikaPocketGuard"
++        private const val PREFS = "mika_pocket_guard"
++        private const val KEY_ENABLED = "enabled"
++
++        /** 主人自加开关:关掉后不黑屏、不锁屏(默认开)。 */
++        fun isEnabled(context: Context): Boolean =
++            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
++
++        fun setEnabled(context: Context, on: Boolean) {
++            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, on).apply()
++        }
+ 
+         fun sensorsAvailable(context: Context): Boolean {
+             val sensors = context.getSystemService(SensorManager::class.java) ?: return false
+diff --git a/app/src/main/java/com/wangzan101/mika/settings/ui/PhoneOpsScreen.kt b/app/src/main/java/com/wangzan101/mika/settings/ui/PhoneOpsScreen.kt
+index 78a2c9d..e56e33f 100644
+--- a/app/src/main/java/com/wangzan101/mika/settings/ui/PhoneOpsScreen.kt
++++ b/app/src/main/java/com/wangzan101/mika/settings/ui/PhoneOpsScreen.kt
+@@ -179,6 +179,18 @@ private fun WorkRows(
+                 MikaSwitch(on, onAutonomous, Modifier.testTag("work-autonomous").semantics { contentDescription = label })
+             }
+         }
++        if (pocketAvailable) {
++            val ctx = androidx.compose.ui.platform.LocalContext.current
++            var pocketOn by rememberSaveable { mutableStateOf(com.wangzan101.mika.pocket.PocketGuardManager.isEnabled(ctx)) }
++            val change: (Boolean) -> Unit = { com.wangzan101.mika.pocket.PocketGuardManager.setEnabled(ctx, it); pocketOn = it }
++            val label = stringResource(R.string.pocket_mode_switch)
++            ListRow(
++                MikaIcons.TouchControl, label, stringResource(R.string.pocket_mode_switch_sub), first = takeFirst(),
++                onClick = { change(!pocketOn) }, modifier = Modifier.testTag("work-pocket"),
++            ) {
++                MikaSwitch(pocketOn, change, Modifier.semantics { contentDescription = label })
++            }
++        }
+         operatingPace?.let { pace ->
+             ListRow(
+                 MikaIcons.Clock, stringResource(R.string.settings_pace), first = takeFirst(),
+diff --git a/app/src/main/res/values-zh/strings_pocket_guard.xml b/app/src/main/res/values-zh/strings_pocket_guard.xml
+index 0629453..2ecea87 100644
+--- a/app/src/main/res/values-zh/strings_pocket_guard.xml
++++ b/app/src/main/res/values-zh/strings_pocket_guard.xml
+@@ -1,4 +1,6 @@
+ <resources>
+     <string name="pocket_mode_summary">放进口袋自动黑屏防误触，做完自动锁屏</string>
+     <string name="pocket_guard_exit">向右拖动，退出防误触</string>
++    <string name="pocket_mode_switch">口袋模式</string>
++    <string name="pocket_mode_switch_sub">放口袋自动黑屏、做完锁屏；手机不能自动解锁就关掉</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings_pocket_guard.xml b/app/src/main/res/values/strings_pocket_guard.xml
+index 541a0ac..ed45163 100644
+--- a/app/src/main/res/values/strings_pocket_guard.xml
++++ b/app/src/main/res/values/strings_pocket_guard.xml
+@@ -1,4 +1,6 @@
+ <resources>
+     <string name="pocket_mode_summary">In a pocket, the screen goes black to prevent accidental touches, and locks when the task is done</string>
+     <string name="pocket_guard_exit">Slide right to exit</string>
++    <string name="pocket_mode_switch">Pocket mode</string>
++    <string name="pocket_mode_switch_sub">Black screen in a pocket, lock when done. Turn off if your phone can\'t auto-unlock</string>
+ </resources>
