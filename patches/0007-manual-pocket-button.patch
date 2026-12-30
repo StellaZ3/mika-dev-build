@@ -1,0 +1,86 @@
+diff --git a/app/src/main/java/com/wangzan101/mika/chat/ui/ChatScreen.kt b/app/src/main/java/com/wangzan101/mika/chat/ui/ChatScreen.kt
+index 6806023..db4164c 100644
+--- a/app/src/main/java/com/wangzan101/mika/chat/ui/ChatScreen.kt
++++ b/app/src/main/java/com/wangzan101/mika/chat/ui/ChatScreen.kt
+@@ -517,6 +517,12 @@ fun ChatScreen(
+                     }
+                     GlassSurface(haze = haze, modifier = Modifier.align(Alignment.CenterEnd), shape = TopBarShape) {
+                         Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
++                            // 主人自加:手动口袋模式,按一下立刻黑屏防误触(向右拖开退出,不锁屏)
++                            TopBarIcon(MikaIcons.Moon, stringResource(R.string.pocket_manual_btn), "chat-pocket") {
++                                if (!com.wangzan101.mika.pocket.ManualPocketGuard.show()) {
++                                    Toast.makeText(context, context.getString(R.string.pocket_manual_no_a11y), Toast.LENGTH_SHORT).show()
++                                }
++                            }
+                             // 语音通话是整段对话的事,入口放顶栏,不挤在输入框里
+                             if (onVoiceCall != null) {
+                                 TopBarIcon(MikaIcons.Wave, stringResource(R.string.voicecall_menu), "chat-call", onClick = onVoiceCall)
+diff --git a/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt b/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
+index 293e603..4ae9e9e 100644
+--- a/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
++++ b/app/src/main/java/com/wangzan101/mika/pocket/PocketGuardManager.kt
+@@ -238,6 +238,42 @@ class PocketGuardManager(private val context: Context) : SensorEventListener, Gu
+     }
+ }
+ 
++/** 主人自加:首页按钮手动进口袋模式。立刻盖黑屏防误触,向右拖开才撤;不看传感器,也不锁屏。 */
++object ManualPocketGuard {
++    private var view: View? = null
++    private var wm: WindowManager? = null
++
++    fun show(): Boolean {
++        if (view != null) return true
++        val service = ScreenAccessibility.instance.value ?: return false
++        val manager = service.getSystemService(WindowManager::class.java) ?: return false
++        val v = GuardView(service) { hide() }
++        @Suppress("DEPRECATION")
++        v.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
++            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
++            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
++        val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
++            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
++                WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
++        if (Build.VERSION.SDK_INT >= 30) {
++            params.setFitInsetsTypes(0)
++            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
++        } else {
++            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
++        }
++        return try {
++            manager.addView(v, params); view = v; wm = manager; true
++        } catch (error: RuntimeException) {
++            MikaLog.w("MikaPocketManual", "manual pocket guard could not attach", error); false
++        }
++    }
++
++    fun hide() {
++        view?.let { v -> runCatching { wm?.removeView(v) } }
++        view = null; wm = null
++    }
++}
++
+ private class GuardView(context: Context, private val dismiss: () -> Unit) : View(context) {
+     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+     private var startX = 0f
+diff --git a/app/src/main/res/values-zh/strings_pocket_guard.xml b/app/src/main/res/values-zh/strings_pocket_guard.xml
+index 2ecea87..6b7e616 100644
+--- a/app/src/main/res/values-zh/strings_pocket_guard.xml
++++ b/app/src/main/res/values-zh/strings_pocket_guard.xml
+@@ -3,4 +3,6 @@
+     <string name="pocket_guard_exit">向右拖动，退出防误触</string>
+     <string name="pocket_mode_switch">口袋模式</string>
+     <string name="pocket_mode_switch_sub">放口袋自动黑屏、做完锁屏；手机不能自动解锁就关掉</string>
++    <string name="pocket_manual_btn">口袋模式</string>
++    <string name="pocket_manual_no_a11y">口袋模式要先开无障碍服务</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings_pocket_guard.xml b/app/src/main/res/values/strings_pocket_guard.xml
+index ed45163..0b2f55a 100644
+--- a/app/src/main/res/values/strings_pocket_guard.xml
++++ b/app/src/main/res/values/strings_pocket_guard.xml
+@@ -3,4 +3,6 @@
+     <string name="pocket_guard_exit">Slide right to exit</string>
+     <string name="pocket_mode_switch">Pocket mode</string>
+     <string name="pocket_mode_switch_sub">Black screen in a pocket, lock when done. Turn off if your phone can\'t auto-unlock</string>
++    <string name="pocket_manual_btn">Pocket mode</string>
++    <string name="pocket_manual_no_a11y">Pocket mode needs the accessibility service on</string>
+ </resources>
